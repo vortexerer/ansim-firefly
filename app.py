@@ -400,18 +400,15 @@ with tab_route:
         col1, col2, col3 = st.columns([4, 4, 2])
         start_opts = recent + acad_opts + dong_opts       # 출발지는 학원 목록 우선
         end_opts = recent + dong_opts + acad_opts         # 도착지는 동 목록 우선
+        # index=None: 빈 칸으로 시작해 클릭하면 목록, 타이핑하면 바로 검색됨
         start_sel = col1.selectbox(
-            "🏫 출발지 (학원)", start_opts,
-            index=(start_opts.index("대전 서구 둔산동")
-                   if "대전 서구 둔산동" in start_opts else None),
+            "🏫 출발지 (학원)", start_opts, index=None,
             accept_new_options=True,
-            placeholder="학원 이름·동 이름 검색 또는 주소 직접 입력")
+            placeholder="🔍 학원 이름·동 이름을 검색하세요")
         end_sel = col2.selectbox(
-            "🏠 도착지 (집)", end_opts,
-            index=(end_opts.index("대전 서구 갈마동")
-                   if "대전 서구 갈마동" in end_opts else None),
+            "🏠 도착지 (집)", end_opts, index=None,
             accept_new_options=True,
-            placeholder="동 이름 검색 또는 주소 직접 입력")
+            placeholder="🔍 동 이름·주소를 검색하세요")
         col3.markdown("<br>", unsafe_allow_html=True)     # 버튼 높이 정렬용
         submitted = col3.form_submit_button("🔍 경로 찾기", width="stretch")
 
