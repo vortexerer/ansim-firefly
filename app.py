@@ -22,6 +22,7 @@
 """
 
 import os
+import re
 import datetime
 import unicodedata
 
@@ -236,6 +237,37 @@ def geocode(query: str):
     return (loc.latitude, loc.longitude, loc.address)
 
 
+@st.cache_data(show_spinner=False)
+def build_location_options():
+    """
+    출발지/도착지 드롭다운에 보여줄 선택지 목록을 만든다.
+    - 동 목록: 인구 데이터의 행정동에서 숫자를 뗀 이름 (둔산1동 → 둔산동)
+    - 학원 목록: '🏫 학원명 — 도로명주소' 형태 (주소로 지오코딩)
+    """
+    pop, acad = load_population(), load_academies()
+    dongs = sorted({
+        f"대전 {gu} {re.sub(r'제?[0-9]+동$', '동', str(dong))}"
+        for gu, dong in zip(pop["구"], pop["행정동"])
+    })
+    acads = sorted({
+        f"🏫 {str(n).strip()} — {str(a).strip()}"
+        for n, a in zip(acad.get("학원명", pd.Series(dtype=str)),
+                        acad.get("도로명주소", pd.Series(dtype=str)))
+        if pd.notna(n) and pd.notna(a) and str(a).strip()
+    })
+    return dongs, acads
+
+
+def resolve_location(selection: str) -> str:
+    """드롭다운 선택값을 지오코딩용 주소 문자열로 변환한다."""
+    s = str(selection).strip()
+    s = s.removeprefix("🕘").strip()          # 최근 검색 표시 제거
+    s = s.removeprefix("🏫").strip()          # 학원 표시 제거
+    if " — " in s:                             # '학원명 — 주소' → 주소만 사용
+        s = s.split(" — ", 1)[1].strip()
+    return s
+
+
 @st.cache_resource(show_spinner="🗺️ 도보 도로망(OSM) 다운로드 중... (최초 1회만 오래 걸립니다)")
 def load_walk_graph(center_lat: float, center_lon: float, dist: int) -> nx.MultiDiGraph:
     """출발-도착 중간 지점을 중심으로 반경 dist(m)의 '도보' 도로망을 내려받는다."""
@@ -360,27 +392,52 @@ tab_route, tab_dash = st.tabs(["🗺️ 안심 경로 탐색", "📊 우리 동�
 # 탭 1) 안심 경로 탐색 및 비교
 # ═════════════════════════════════════════════════════════════════════════════
 with tab_route:
+    # 드롭다운 선택지: 🕘 최근 검색 + 🏫 학원 목록 + 동 목록 (검색·직접 입력 가능)
+    dong_opts, acad_opts = build_location_options()
+    recent = [f"🕘 {r}" for r in st.session_state.get("recent_locs", [])]
+
     with st.form("route_form"):
         col1, col2, col3 = st.columns([4, 4, 2])
-        start_addr = col1.text_input("🏫 출발지 (학원)", value="대전 서구 둔산동",
-                                     placeholder="예) 대전 서구 둔산로 100")
-        end_addr = col2.text_input("🏠 도착지 (집)", value="대전 서구 갈마동",
-                                   placeholder="예) 대전 서구 갈마로 50")
+        start_opts = recent + acad_opts + dong_opts       # 출발지는 학원 목록 우선
+        end_opts = recent + dong_opts + acad_opts         # 도착지는 동 목록 우선
+        start_sel = col1.selectbox(
+            "🏫 출발지 (학원)", start_opts,
+            index=(start_opts.index("대전 서구 둔산동")
+                   if "대전 서구 둔산동" in start_opts else None),
+            accept_new_options=True,
+            placeholder="학원 이름·동 이름 검색 또는 주소 직접 입력")
+        end_sel = col2.selectbox(
+            "🏠 도착지 (집)", end_opts,
+            index=(end_opts.index("대전 서구 갈마동")
+                   if "대전 서구 갈마동" in end_opts else None),
+            accept_new_options=True,
+            placeholder="동 이름 검색 또는 주소 직접 입력")
         col3.markdown("<br>", unsafe_allow_html=True)     # 버튼 높이 정렬용
         submitted = col3.form_submit_button("🔍 경로 찾기", width="stretch")
 
     if submitted:
         # ── ① 지오코딩 (예외 처리: 주소 인식 실패 시 안내 후 중단) ──────────
-        start = geocode(start_addr)
-        end = geocode(end_addr)
+        if not start_sel or not end_sel:
+            st.error("❌ 출발지와 도착지를 모두 선택(또는 입력)해 주세요.")
+            st.stop()
+        start = geocode(resolve_location(start_sel))
+        end = geocode(resolve_location(end_sel))
         if start is None:
-            st.error(f"❌ 출발지 주소를 찾을 수 없습니다: '{start_addr}' — "
-                     "'대전 ○구 ○○동'처럼 입력해 보세요.")
+            st.error(f"❌ 출발지 위치를 찾을 수 없습니다: '{start_sel}' — "
+                     "'대전 ○구 ○○동'처럼 동 단위로 다시 시도해 보세요.")
             st.stop()
         if end is None:
-            st.error(f"❌ 도착지 주소를 찾을 수 없습니다: '{end_addr}' — "
-                     "'대전 ○구 ○○동'처럼 입력해 보세요.")
+            st.error(f"❌ 도착지 위치를 찾을 수 없습니다: '{end_sel}' — "
+                     "'대전 ○구 ○○동'처럼 동 단위로 다시 시도해 보세요.")
             st.stop()
+        # 최근 검색 기록에 저장 (다음 드롭다운에서 🕘 항목으로 표시)
+        rec = st.session_state.setdefault("recent_locs", [])
+        for raw in (end_sel, start_sel):
+            lbl = str(raw).strip().removeprefix("🕘").strip()
+            if lbl in rec:
+                rec.remove(lbl)
+            rec.insert(0, lbl)
+        del rec[6:]                                        # 최대 6개까지만 유지
         st.session_state["od"] = (start, end)             # 결과를 세션에 저장
 
     # 세션에 저장된 출발/도착이 있으면 경로 계산 & 지도 렌더링
@@ -466,8 +523,9 @@ with tab_route:
                    "🔵 파란 원 = CCTV · 🟡 노란 원 = 가로등 (안심 경로 반경 50m)")
         st_folium(fmap, use_container_width=True, height=560, returned_objects=[])
     else:
-        st.info("👆 출발지(학원)와 도착지(집)를 입력하고 **경로 찾기**를 눌러 주세요. "
-                "예) 출발: `대전 서구 둔산동` → 도착: `대전 서구 갈마동`")
+        st.info("👆 출발지(학원)와 도착지(집)를 목록에서 선택하거나 직접 입력한 뒤 "
+                "**경로 찾기**를 눌러 주세요. 입력창을 클릭하면 학원·동 목록이 뜨고, "
+                "글자를 입력하면 실시간으로 검색됩니다.")
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 탭 2) 우리 동네 안전 지수 대시보드
