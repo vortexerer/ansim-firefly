@@ -295,6 +295,22 @@ def route_stats(G: nx.MultiDiGraph, route: list, counts: dict):
     return dist, int(n_cctv), int(n_light)
 
 
+def nearest_graph_nodes(G: nx.MultiDiGraph, points: list) -> list:
+    """
+    각 (위도, 경도) 지점에서 가장 가까운 도로망 노드를 찾는다.
+    ※ ox.distance.nearest_nodes는 위경도 그래프에서 scikit-learn을 요구하므로,
+      배포 환경 의존성을 줄이기 위해 SciPy cKDTree로 직접 구현한다.
+    """
+    nodes = list(G.nodes)
+    coords = to_meters(np.array([G.nodes[n]["y"] for n in nodes]),
+                       np.array([G.nodes[n]["x"] for n in nodes]))
+    tree = cKDTree(coords)
+    pts = to_meters(np.array([p[0] for p in points]),
+                    np.array([p[1] for p in points]))
+    _, idx = tree.query(pts)
+    return [nodes[i] for i in idx]
+
+
 def facilities_near_route(G, route, tree, df, radius=SEARCH_RADIUS_M):
     """경로 노드들 반경 내의 방범 시설(중복 제거)을 DataFrame으로 반환한다."""
     pts = to_meters(np.array([G.nodes[n]["y"] for n in route]),
@@ -391,8 +407,7 @@ with tab_route:
         apply_safety_weights(G, counts, night_mode)
 
         # ── ④ 경로 계산 (예외 처리: 네트워크 단절 시 안내 후 중단) ──────────
-        orig = ox.distance.nearest_nodes(G, X=s_lon, Y=s_lat)
-        dest = ox.distance.nearest_nodes(G, X=e_lon, Y=e_lat)
+        orig, dest = nearest_graph_nodes(G, [(s_lat, s_lon), (e_lat, e_lon)])
         try:
             route_short = nx.shortest_path(G, orig, dest, weight="length")        # 경로 A
             route_safe = nx.shortest_path(G, orig, dest, weight="safety_weight")  # 경로 B
