@@ -23,6 +23,7 @@
 
 import os
 import re
+import time
 import datetime
 import unicodedata
 
@@ -218,23 +219,35 @@ def geocode(query: str):
     """
     Geopy(Nominatim)로 주소를 위경도로 변환한다.
     - '대전'이 빠진 주소는 자동으로 붙여서 검색 정확도를 높인다.
-    - 실패하거나 대전 밖이면 None을 반환 (호출부에서 예외 처리).
+    - OSM 지도에 세부 주소가 없으면 단계적으로 완화해 재시도한다:
+      전체 주소 → 건물번호 제거 → ○○번길 제거(큰길 기준)
+      예) '당디로75번길 5' → '당디로75번길' → '당디로'
+    - 모두 실패하거나 대전 밖이면 None을 반환 (호출부에서 예외 처리).
     """
     geolocator = Nominatim(user_agent="ansim_firefly_daejeon_prototype")
     q = query.strip()
     if "대전" not in q:
         q = f"대전광역시 {q}"
-    try:
-        loc = geolocator.geocode(q, timeout=10)
-    except Exception:                                     # 네트워크/서버 오류 등
-        return None
-    if loc is None:
-        return None
+    # 단계적 완화 후보 목록 (중복 제거하며 순서 유지)
+    candidates = [q]
+    no_bldg = re.sub(r"\s+\d+(-\d+)?$", "", q).strip()    # 끝의 건물번호 제거
+    if no_bldg and no_bldg not in candidates:
+        candidates.append(no_bldg)
+    main_road = re.sub(r"\d+번[가-힣]?길$", "", no_bldg).strip()  # ○○번길 제거
+    if main_road and main_road not in candidates:
+        candidates.append(main_road)
     b = DAEJEON_BOUNDS
-    if not (b["lat_min"] <= loc.latitude <= b["lat_max"] and
-            b["lon_min"] <= loc.longitude <= b["lon_max"]):
-        return None                                       # 대전 밖 결과는 무시
-    return (loc.latitude, loc.longitude, loc.address)
+    for i, cand in enumerate(candidates):
+        if i:
+            time.sleep(1.0)     # Nominatim 이용 규칙(초당 1회) 준수
+        try:
+            loc = geolocator.geocode(cand, timeout=10)
+        except Exception:       # 네트워크/서버 오류 → 다음 후보로
+            continue
+        if loc and (b["lat_min"] <= loc.latitude <= b["lat_max"] and
+                    b["lon_min"] <= loc.longitude <= b["lon_max"]):
+            return (loc.latitude, loc.longitude, loc.address)
+    return None
 
 
 @st.cache_data(show_spinner=False)
